@@ -71,6 +71,65 @@ class ParseSubstitutionsTest(unittest.TestCase):
         self.assertNotIn(6, replacements)  # це 10 група, не 9
 
 
+TEACHER_HTML = """
+<html><body>
+<p><strong>1 група</strong></p>
+<table>
+<tr><th>№</th><th>ПОНЕДІЛОК</th><th>№ каб.</th><th>ВІВТОРОК</th><th>№ каб.</th>
+<th>СЕРЕДА</th><th>№ каб.</th><th>ЧЕТВЕР</th><th>№ каб.</th><th>П’ЯТНИЦЯ</th><th>№ каб.</th></tr>
+<tr><td>1</td><td>Географія Пилявець М С</td><td>205</td>
+<td>Хімія Слободянюк С О</td><td>304</td>
+<td>Іноземна мова Поліщук/Титаренко</td><td>301/204</td>
+<td>Фіз.культура Цопа С Л</td><td>с/з</td>
+<td>Фізична культура Цопа С Л</td><td>206</td></tr>
+</table>
+</body></html>
+"""
+
+
+class TeacherDirectoryTest(unittest.TestCase):
+    def test_split_subject_teacher(self):
+        self.assertEqual(
+            update.split_subject_teacher("Географія Пилявець М С"),
+            ("Географія", "Пилявець М С"))
+        self.assertEqual(
+            update.split_subject_teacher("Іноземна мова Поліщук/Титаренко"),
+            ("Іноземна мова", "Поліщук/Титаренко"))
+        self.assertEqual(
+            update.split_subject_teacher("Осн.композиції Муравко О.О."),
+            ("Осн.композиції", "Муравко О.О."))
+        self.assertIsNone(update.split_subject_teacher("Виховна година"))
+        self.assertIsNone(update.split_subject_teacher("Виробниче навчання"))
+
+    def test_lookup_by_replacement_who(self):
+        directory = update.build_teacher_directory(TEACHER_HTML)
+        self.assertEqual(
+            update.lookup_replacement("Пилявець М.С.", directory),
+            ("Географія", "205", "Пилявець М.С."))
+        self.assertEqual(
+            update.lookup_replacement("Слободянюк С.О.", directory),
+            ("Хімія", "304", "Слободянюк С.О."))
+        self.assertEqual(
+            update.lookup_replacement("Поліщук/Титаренко", directory),
+            ("Іноземна мова", "301/204", "Поліщук/Титаренко"))
+        # підказка в дужках звужує пошук до предмета фізкультури (каб. с/з, не 206)
+        self.assertEqual(
+            update.lookup_replacement("Цопа С.Л. (фізкультура)", directory),
+            ("Фіз.культура", "с/з", "Цопа С.Л."))
+        self.assertIsNone(
+            update.lookup_replacement("Невідомий В.В.", directory))
+
+    def test_build_files_resolves_replacement_subject_and_room(self):
+        days = update.parse_schedule(SCHEDULE_HTML, "9")
+        directory = update.build_teacher_directory(TEACHER_HTML)
+        files = update.build_files(
+            days, date(2026, 12, 14),
+            {1: "Пилявець М.С.", 2: "Пилявець М.С."},
+            date(2026, 12, 14), directory)
+        self.assertIn("1. Географія Пилявець М.С. · каб. 205",
+                      files["w1.json"]["list"])
+
+
 class BuildFilesTest(unittest.TestCase):
     def test_today_substitutions_applied_monday_only(self):
         days = update.parse_schedule(SCHEDULE_HTML, "9")

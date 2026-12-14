@@ -13,8 +13,11 @@
      (ISO день тижня: 1 = понеділок ... 7 = неділя)
   5. У кожному файлі головне поле .list — готовий текст для віджета:
        "1. Тен.монтажу СТСіУ Дремлюга С О · каб. 108"
-     Заміна повністю замінює урок (без старого предмета і кабінету):
-       "1. Пилявець М.С."
+     Заміна повністю замінює урок. Скрипт сам шукає по всьому розкладу
+     коледжу, які уроки веде викладач-замінник, і підставляє його предмет
+     та найчастіший для нього кабінет:
+       "1. Географія Пилявець М.С. · каб. 205"
+     Якщо такого викладача в розкладі немає — лишається тільки його ім'я.
 
 Заміни застосовуються, тільки якщо дата на сторінці замін — сьогодні
 або завтра за Києвом. Вчорашні заміни (сторінку ще не оновили) не чіпають,
@@ -24,6 +27,7 @@ KWGT-формула для віджета:
   $wg("https://raw.githubusercontent.com/Jelezkaa/Roskladyrokov/main/data/w"+df(f)+".json", json, ".list")$
 """
 
+import collections
 import json
 import os
 import re
@@ -178,6 +182,108 @@ def parse_schedule(html, group):
     return days
 
 
+INITIALS_RE = re.compile(r"[A-ZА-ЯІЇЄҐ]\.?(?:[A-ZА-ЯІЇЄҐ]\.?)?")
+
+
+def normalize_key(text):
+    """'Пилявець М.С.' / 'Пилявець М С' -> 'пилявецьмс' (для пошуку викладача)."""
+    return re.sub(r"[^a-zа-яіїєґ0-9]", "", text.lower())
+
+
+def split_subject_teacher(text):
+    """'Географія Пилявець М С' -> ('Географія', 'Пилявець М С').
+
+    Викладач у кінці клітинки: прізвище (може бути парою через /) плюс
+    ініціали літерами з крапками. Без викладача ('Виховна година',
+    'Виробниче навчання') повертає None.
+    """
+    toks = clean(text).split()
+    if len(toks) < 2:
+        return None
+    i = len(toks)
+    while i > 0 and INITIALS_RE.fullmatch(toks[i - 1]):
+        i -= 1
+    if i == len(toks):
+        # ініціалів немає: викладач — останній токен (є / або з великої)
+        last = toks[-1]
+        if "/" in last or (last[0].isupper() and len(last) > 1):
+            i -= 1
+        else:
+            return None
+    elif i == 0:
+        return None
+    else:
+        last = toks[i - 1]
+        if "/" in last or (last[0].isupper() and len(last) > 1):
+            i -= 1
+        else:
+            return None
+    if i <= 0 or i >= len(toks):
+        return None
+    return " ".join(toks[:i]), " ".join(toks[i:])
+
+
+def build_teacher_directory(html):
+    """{ключ викладача: Counter({(предмет, кабінет): кількість})}
+
+    По всіх групах сторінки розкладу: саме так знаходиться предмет із
+    кабінетом для викладача-замінника, якого у нашій групі в розкладі
+    може взагалі не бути (як Пилявець у 9 групі).
+    """
+    parser = parse_page(html)
+    directory = collections.defaultdict(collections.Counter)
+    for _group, rows in parser.tables:
+        for row in rows[1:]:
+            for idx in range(1, len(row), 2):
+                parsed = split_subject_teacher(row[idx])
+                if not parsed:
+                    continue
+                subject, teacher = parsed
+                room = clean(row[idx + 1]) if idx + 1 < len(row) else ""
+                directory[normalize_key(teacher)][(subject, room)] += 1
+    return dict(directory)
+
+
+def split_replacement_who(who):
+    """'Цопа С.Л. (фізкультура)' -> ('Цопа С.Л.', 'фізкультура')."""
+    match = re.search(r"\(([^)]+)\)\s*$", who)
+    if match:
+        return who[:match.start()].strip(), match.group(1).strip()
+    return who.strip(), None
+
+
+def lookup_replacement(who, directory):
+    """Знайти предмет+кабінет викладача-замінника в довіднику розкладу.
+
+    Повертає (предмет, кабінет, ім'я як на сторінці замін) або None,
+    якщо викладача в розкладі коледжу немає.
+    """
+    display_who, subject_hint = split_replacement_who(who)
+    if not directory:
+        return None
+    counter = directory.get(normalize_key(display_who))
+    if counter is None:
+        # запасний шлях: збіг тільки за прізвищем (без ініціалів тощо)
+        surname = normalize_key(
+            re.split(r"[\s/]+", display_who.strip())[0]) if display_who else ""
+        counter = collections.Counter()
+        for key, values in directory.items():
+            if surname and key.startswith(surname):
+                counter.update(values)
+        if not counter:
+            return None
+    items = list(counter.items())
+    if subject_hint:
+        hint = normalize_key(subject_hint)
+        hinted = [(pair, count) for pair, count in items
+                  if hint and hint in normalize_key(pair[0])]
+        if hinted:
+            items = hinted
+    (subject, room), _count = sorted(
+        items, key=lambda item: (-item[1], item[0][0], item[0][1]))[0]
+    return subject, room, display_who
+
+
 # "9 гр. – 1,2 Пилявець М.С." / "9 гр.- 3 Цопа С.Л. (фізкультура)" /
 # "2/18 гр. -3 Волинець З.Г." (група 18 у такому рядку нас не цікавить)
 SUB_LINE_RE = re.compile(
@@ -218,12 +324,23 @@ def parse_substitutions(html, group):
     return date, replacements
 
 
-def format_lesson(lesson, replacement=None):
-    """Заміна повністю замінює урок: тільки те, що стоїть на сторінці замін
-    («9 гр. – 3 Цопа С.Л. (фізкультура)» -> «3. Цопа С.Л. (фізкультура)»),
-    без старого предмета, викладача і кабінету."""
+def format_lesson(lesson, replacement=None, directory=None):
+    """Заміна повністю замінює урок.
+
+    Спершу шукаємо в довіднику розкладу, які уроки веде викладач-замінник,
+    і пишемо його предмет та кабінет («3. Фіз.культура Цопа С.Л. · каб. с/з»).
+    Якщо викладача в розкладі коледжу немає — лишаємо тільки ім'я зі
+    сторінки замін («3. Цопа С.Л. (фізкультура)» як було в заміннику).
+    """
     n = lesson["n"]
     if replacement:
+        resolved = lookup_replacement(replacement, directory or {})
+        if resolved:
+            subject, room, who = resolved
+            line = f"{n}. {subject} {who}"
+            if room:
+                line += f" · каб. {room}"
+            return line
         return f"{n}. {replacement}"
     subject = lesson["subject"]
     room = lesson["room"]
@@ -233,7 +350,7 @@ def format_lesson(lesson, replacement=None):
     return line
 
 
-def build_files(schedule, subs_date, replacements, today):
+def build_files(schedule, subs_date, replacements, today, directory=None):
     """Збирає вміст data/w1.json..w7.json як dict-и."""
     apply_subs = (
         subs_date is not None
@@ -255,7 +372,7 @@ def build_files(schedule, subs_date, replacements, today):
                     replacement = applied.get(lesson["n"])
                 if not lesson["subject"] and not replacement:
                     continue
-                lines.append(format_lesson(lesson, replacement))
+                lines.append(format_lesson(lesson, replacement, directory))
             lesson_list = "\n".join(lines)
 
         files[f"w{weekday}.json"] = {
@@ -310,7 +427,14 @@ def main():
         print(f"WARNING: заміни не вдалося отримати: {exc}", file=sys.stderr)
         subs_date, replacements = None, {}
 
-    files = build_files(schedule, subs_date, replacements, today)
+    try:
+        directory = build_teacher_directory(schedule_html)
+    except Exception as exc:  # довідник — для замін; без нього є fallback
+        print(f"WARNING: довідник викладачів не побудовано: {exc}",
+              file=sys.stderr)
+        directory = {}
+
+    files = build_files(schedule, subs_date, replacements, today, directory)
     write_files(files)
 
     for name in sorted(files):
