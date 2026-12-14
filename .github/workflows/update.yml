@@ -1,0 +1,40 @@
+name: Оновити розклад уроків
+
+# Кожні 30 хвилин (і вручну): тягнути розклад + заміни з vhptu5.vn.ua,
+# перегенерувати data/w1.json..w7.json для KWGT-віджета, закомітити зміни.
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: roskladyrokov
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Оновити JSON
+        env:
+          GROUP: "9"
+        run: python3 update.py
+
+      - name: Закомітити зміни, якщо є
+        run: |
+          if [ -z "$(git status --porcelain -- data)" ]; then
+            echo "data unchanged, nothing to commit"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data
+          git commit -m "data: розклад $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git push
