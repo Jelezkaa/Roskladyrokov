@@ -13,8 +13,8 @@
      (ISO день тижня: 1 = понеділок ... 7 = неділя)
   5. У кожному файлі головне поле .list — готовий текст для віджета:
        "1. Тен.монтажу СТСіУ Дремлюга С О · каб. 108"
-     Заміна на уроці позначається стрілкою в кінці рядка:
-       "1. ... · каб. 108 → Пилявець М.С."
+     Заміна повністю замінює урок (без старого предмета і кабінету):
+       "1. Пилявець М.С."
 
 Заміни застосовуються, тільки якщо дата на сторінці замін — сьогодні
 або завтра за Києвом. Вчорашні заміни (сторінку ще не оновили) не чіпають,
@@ -219,14 +219,17 @@ def parse_substitutions(html, group):
 
 
 def format_lesson(lesson, replacement=None):
+    """Заміна повністю замінює урок: тільки те, що стоїть на сторінці замін
+    («9 гр. – 3 Цопа С.Л. (фізкультура)» -> «3. Цопа С.Л. (фізкультура)»),
+    без старого предмета, викладача і кабінету."""
     n = lesson["n"]
+    if replacement:
+        return f"{n}. {replacement}"
     subject = lesson["subject"]
     room = lesson["room"]
     line = f"{n}. {subject}".rstrip()
     if room:
         line += f" · каб. {room}"
-    if replacement:
-        line += f" → {replacement}"
     return line
 
 
@@ -273,6 +276,18 @@ def write_files(files):
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for name, data in files.items():
         path = OUT_DIR / name
+        # Не переписывать файл (і не плодити коміт у Actions кожні 30 хв),
+        # якщо все, крім updated_at, лишилося як було.
+        if path.exists():
+            try:
+                old = json.loads(path.read_text(encoding="utf-8"))
+                old.pop("updated_at", None)
+                new = dict(data)
+                new.pop("updated_at", None)
+                if old == new:
+                    continue
+            except Exception:
+                pass
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(
             json.dumps(data, ensure_ascii=False, indent=1) + "\n",

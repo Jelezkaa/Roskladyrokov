@@ -78,8 +78,11 @@ class BuildFilesTest(unittest.TestCase):
         # 14.12.2026 — понеділок; "сьогодні" в тесті теж понеділок 14.12.2026
         files = update.build_files(days, subs_date, replacements, date(2026, 12, 14))
         monday = files["w1.json"]["list"]
-        self.assertIn("1. Технології Дремлюга С О · каб. 108 → Пилявець М.С.", monday)
-        self.assertIn("2. Хімія Слободянюк С О · каб. 304 → Пилявець М.С.", monday)
+        # Заміна повністю замінює урок: старого предмета/кабінету немає.
+        self.assertIn("1. Пилявець М.С.", monday)
+        self.assertIn("2. Пилявець М.С.", monday)
+        self.assertNotIn("Технології Дремлюга", monday)
+        self.assertNotIn("→", monday)
         self.assertTrue(files["w1.json"]["replacements_applied"])
         self.assertFalse(files["w2.json"]["replacements_applied"])
         self.assertEqual(files["w6.json"]["list"], "Вихідний")
@@ -90,7 +93,8 @@ class BuildFilesTest(unittest.TestCase):
         subs_date, replacements = update.parse_substitutions(SUBS_HTML, "9")
         # Сайт не оновив заміни (дата вчорашнього понеділка), а сьогодні вівторок
         files = update.build_files(days, subs_date, replacements, date(2026, 12, 15))
-        self.assertNotIn("→", files["w1.json"]["list"])
+        self.assertIn("1. Технології Дремлюга С О · каб. 108", files["w1.json"]["list"])
+        self.assertNotIn("Пилявець", files["w1.json"]["list"])
         self.assertFalse(files["w1.json"]["replacements_applied"])
 
 
